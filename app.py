@@ -23,6 +23,9 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 MODEL_ID = "gemini-4-hydrogen"
 TITLE = "資産・不動産書類 AI一次監査プロトタイプ"
 DISCLAIMER = "※本プロトタイプは架空データ専用です。実在の個人情報・顧問先データは入力しないでください。"
+SAMPLE_DIR = Path(__file__).resolve().parent / "dummy_pdfs"
+SAMPLE_FILES = ("dummy_touki.pdf", "dummy_kazei.pdf", "dummy_bank.pdf")
+SAMPLE_BUTTON = "サンプル書類（架空の登記簿・課税明細・通帳）で今すぐ試す"
 
 ROW_FIELDS = [
     ("source_file", "書類名"),
@@ -173,9 +176,36 @@ def build_workbook(rows: pd.DataFrame, alerts: pd.DataFrame) -> bytes:
     return buffer.getvalue()
 
 
+def load_sample_documents() -> list[tuple[str, bytes]]:
+    """dummy_pdfs の架空PDFを、アップロードと同じ形で読み込む。"""
+    documents = []
+    missing = []
+    for name in SAMPLE_FILES:
+        path = SAMPLE_DIR / name
+        if not path.is_file():
+            missing.append(name)
+            continue
+        documents.append((name, path.read_bytes()))
+    if missing:
+        raise FileNotFoundError("サンプルPDFが見つかりません: " + "、".join(missing))
+    return documents
+
+
+def run_audit(api_key: str, documents: list[tuple[str, bytes]]) -> None:
+    st.write("読み込むファイル: " + "、".join(name for name, _data in documents))
+    with st.spinner("PDFを読み、gemini-4-hydrogen に確認しています…"):
+        try:
+            st.session_state.audit_result = analyze_documents(api_key, documents)
+        except Exception as error:
+            st.session_state.audit_result = None
+            show_failure(error)
+
+
 def show_failure(error: Exception) -> None:
     detail = str(error)
-    if "503" in detail or "UNAVAILABLE" in detail or "high demand" in detail:
+    if "429" in detail or "RESOURCE_EXHAUSTED" in detail or "quota" in detail.lower():
+        st.warning("今日の無料枠の上限に達しました。時間をおいてから、もう一度ボタンを押してください。")
+    elif "503" in detail or "UNAVAILABLE" in detail or "high demand" in detail:
         st.warning("Geminiは今混み合っています。数十秒待ってから、もう一度ボタンを押してください。")
     elif "401" in detail or "403" in detail or "API key" in detail or "API_KEY" in detail:
         st.error("APIキーが拒否されました。.env のキーを確認して保存し、ページを再読み込みしてください。")
@@ -227,9 +257,20 @@ def main() -> None:
         st.caption(DISCLAIMER)
         return
 
+    if "audit_result" not in st.session_state:
+        st.session_state.audit_result = None
+
+    st.markdown("用意してある架空の3書類で、すぐに結果を見られます。")
+    if st.button(SAMPLE_BUTTON):
+        try:
+            run_audit(api_key.strip(), load_sample_documents())
+        except FileNotFoundError as error:
+            st.session_state.audit_result = None
+            st.error(str(error))
+
     st.markdown(
-        "登記事項証明書、固定資産税の課税明細書、預金通帳などのPDFを、"
-        "まとめてこの枠へドラッグしてください。ボタンを押すと、すべてのPDFを一度に読みます。"
+        "自分で用意したPDFを試すときは、登記事項証明書、固定資産税の課税明細書、"
+        "預金通帳などを、まとめて下の枠へドラッグしてください。"
     )
     uploads = st.file_uploader(
         "PDFファイル（複数可）",
@@ -237,23 +278,12 @@ def main() -> None:
         accept_multiple_files=True,
         help="架空のサンプルPDFをまとめてドロップできます。",
     )
-    if uploads:
-        st.write("読み込むファイル: " + "、".join(file.name for file in uploads))
-
-    if "audit_result" not in st.session_state:
-        st.session_state.audit_result = None
-
     if st.button("AIチェックを実行", type="primary"):
         if not uploads:
             st.warning("先にPDFを1つ以上追加してください。")
         else:
             documents = [(file.name, file.getvalue()) for file in uploads]
-            with st.spinner("PDFを読み、gemini-4-hydrogen に確認しています…"):
-                try:
-                    st.session_state.audit_result = analyze_documents(api_key.strip(), documents)
-                except Exception as error:
-                    st.session_state.audit_result = None
-                    show_failure(error)
+            run_audit(api_key.strip(), documents)
 
     if st.session_state.audit_result:
         render_result(st.session_state.audit_result)
