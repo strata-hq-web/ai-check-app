@@ -1,0 +1,12 @@
+# 秘密のAPIキー。GitHubに上げない
+.env
+
+# 仮想環境（自分のMacの中だけで使う作業部屋）
+.venv/
+
+# Pythonが自動で作る一時ファイル
+__pycache__/
+*.py[cod]
+
+# Macが作る不要なファイル
+.DS_Store
